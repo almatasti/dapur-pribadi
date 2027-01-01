@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dapur Pribadi</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="theme-color" content="#A8BBA0">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+:root{--bg:#FAF7F0;--ink:#3F4A3C;--green:#4F6A4B;--sage:#A8BBA0;--blush:#E9C4C0;--card:#FFFFFF;--line:#D9D5C8}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:460px;margin:0 auto;padding:20px 18px 100px;display:flex;flex-direction:column;gap:13px}
+h1,h2,.nama{font-family:Georgia,serif;margin:0}
+h1{font-size:28px}h2{font-size:18px}
+button,input,select,textarea{font:inherit;color:var(--ink)}
+input,select,textarea{width:100%;padding:11px 14px;border:1px solid var(--line);border-radius:14px;background:var(--card);font-size:16px}
+textarea{resize:vertical}
+label{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:700}
+button{min-height:44px;padding:8px 16px;border-radius:24px;border:1px solid var(--sage);background:var(--bg);cursor:pointer;font-weight:600}
+button.utama{background:var(--green);border-color:var(--green);color:#fff}
+button.aktif{background:var(--blush);border-color:var(--blush)}
+button:disabled{opacity:.55}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.card{background:var(--card);border-radius:18px;padding:14px 16px}
+.tile{border:0;border-radius:20px;padding:14px;min-height:96px;text-align:left;display:flex;flex-direction:column;justify-content:flex-end}
+.resep{border:0;background:var(--card);border-radius:18px;padding:0;overflow:hidden;text-align:left;display:flex;flex-direction:column;align-items:stretch}
+.resep div{padding:10px 12px}
+.daftar{display:flex;flex-direction:column;gap:10px}
+.baris{display:flex;align-items:center;gap:12px;text-align:left;border:0;background:var(--card);border-radius:16px;padding:10px}
+.mini{width:64px;height:64px;flex:none;border-radius:12px;object-fit:cover;background:#D5E0CF;display:block}
+.foto{width:100%;height:110px;object-fit:cover;background:#D5E0CF;display:block}
+.besar{width:100%;height:auto;aspect-ratio:5/3;object-fit:cover;border-radius:24px;display:block;background:#D5E0CF}
+.pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.kecil{font-size:13px}
+#pesan{position:fixed;left:16px;right:16px;bottom:82px;max-width:428px;margin:auto;background:var(--ink);color:#fff;border-radius:14px;padding:11px 14px;font-size:14px}
+#pesan:empty{display:none}
+#masuk{position:fixed;top:10px;left:16px;right:16px;max-width:428px;margin:auto;z-index:5}
+nav[hidden]{display:none!important}
+nav{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-radius:24px 24px 0 0;display:flex;justify-content:center;gap:4px;padding:10px 10px calc(10px + env(safe-area-inset-bottom))}
+nav button{flex:1;min-width:0;max-width:90px;border:0;background:none;padding:6px 2px;font-size:12px}
+nav button.aktif{background:var(--blush)}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<div id="pesan" aria-live="polite"></div>
+<nav id="nav"></nav>
+<button id="masuk" class="utama" hidden>Sesi habis. Masuk lagi dengan Google</button>
+<script src="https://accounts.google.com/gsi/client" async></script>
+<script>
+const DEFAULT={id:null,nama:'Dapur Pribadi'};
+const KAT=['Harian','Sahur','Buka puasa','Kue Lebaran','Lainnya'];
+const STATUS=['Belum dicoba','Masak lagi','Perlu diperbaiki','Tidak cocok'];
+const ls={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+let folder=ls.get('folder',DEFAULT), resep=[], view='beranda', arg=null, filter='Semua', cari='', muat='Memuat resep...', gagal='';
+
+const kosong=()=>({v:1,jadwal:{},centang:{},tambahan:[],kategori:[]});
+let tampilan=ls.get('tampilan','kotak');
+const semuaKat=()=>[...new Set([...KAT,...(rencana.kategori||[]),...resep.map(r=>r.kategori).filter(Boolean)])];
+function katBeranda(){const u=rencana.urutan||[],n=k=>u.indexOf(k)<0?999:u.indexOf(k);return semuaKat().filter(k=>k!=='Lainnya').sort((a,b)=>n(a)-n(b))}
+function geserKat(i,arah){const a=katBeranda(),j=i+arah;if(j<0||j>=a.length)return;[a[i],a[j]]=[a[j],a[i]];rencana.urutan=a;ubahRencana()}
+const samaKat=n=>semuaKat().find(k=>k.toLowerCase()===n.toLowerCase());
+function tambahKat(n){if(!samaKat(n)||!rencana.kategori.includes(samaKat(n))&&!KAT.includes(samaKat(n))){rencana.kategori.push(samaKat(n)||n);ubahRencana()}}
+let rencana=kosong(), rencanaId=null, rencanaSiap=false, minggu=0, tabR='jadwal', kotor=false, jalan=false, tunda, gagalSimpan=false;
+const fotoCache=new Map(), folderCache=new Map(), draf=new Map();
+const MAP='application/vnd.google-apps.folder', DIR_RENCANA='Rencana Masak';
+const bersih=(t,d)=>String(t||'').replace(/[^\p{L}\p{N} &().,-]/gu,' ').replace(/\s+/g,' ').trim().slice(0,60)||d;
+const $=id=>document.getElementById(id);
+function h(tag,props,...kids){const e=document.createElement(tag);for(const [k,v] of Object.entries(props||{})){if(v==null||v===false)continue;if(k.startsWith('on'))e.addEventListener(k.slice(2),v);else if(k==='class')e.className=v;else if(k==='value')e.dataset.v=v;else if(k==='checked')e.checked=true;else e.setAttribute(k,v===true?'':v)}
+for(const c of kids.flat()){if(c!=null&&c!==false)e.append(c)}if(e.dataset.v!==undefined){e.value=e.dataset.v}return e}
+let tmr;function pesan(t,lama){$('pesan').textContent=t;clearTimeout(tmr);if(!lama)tmr=setTimeout(()=>$('pesan').textContent='',4500)}
+function err(e){return 'Gagal: '+((e&&e.message)||'coba lagi')}
+
+const API='https://www.googleapis.com/drive/v3/files', FIELDS='id,name,mimeType,parents,createdTime';
+let token=ls.get('token',null);
+const clientId=()=>ls.get('clientId','');
+const masihMasuk=()=>token&&token.sampai>Date.now();
+function masuk(){return new Promise((ok,no)=>{if(!window.google)return no(new Error('Layanan login Google belum termuat. Cek internet lalu coba lagi.'));
+ google.accounts.oauth2.initTokenClient({client_id:clientId(),scope:'https://www.googleapis.com/auth/drive',
+  callback:r=>{if(!r.access_token)return no(new Error('Login dibatalkan'));token={t:r.access_token,sampai:Date.now()+(r.expires_in-60)*1000};ls.set('token',token);$('masuk').hidden=true;ok()},
+  error_callback:()=>no(new Error('Jendela login tertutup atau diblokir'))}).requestAccessToken({prompt:''})})}
+function habis(){token=null;ls.set('token',null);$('masuk').hidden=false;return new Error('Sesi Google habis. Tekan "Masuk lagi" di atas, lalu ulangi.')}
+async function api(url,opt={}){if(!masihMasuk())throw habis();const r=await fetch(url,{...opt,headers:{...opt.headers,Authorization:'Bearer '+token.t}});if(r.status===401)throw habis();if(!r.ok){let m='Drive menolak permintaan ('+r.status+')';try{m=(await r.json()).error.message}catch(e){}throw new Error(m)}return r}
+const bentuk=f=>({id:f.id,title:f.name,mimeType:f.mimeType,parentId:f.parents&&f.parents[0],createdTime:f.createdTime});
+async function cari_(q){let out=[],p;do{const u=new URL(API);u.searchParams.set('q',q);u.searchParams.set('pageSize','200');u.searchParams.set('fields',`nextPageToken,files(${FIELDS})`);if(p)u.searchParams.set('pageToken',p);const d=await(await api(u)).json();out.push(...d.files.map(bentuk));p=d.nextPageToken}while(p);return out}
+const patch=(id,body,qs='')=>api(`${API}/${id}?fields=${FIELDS}${qs}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+async function drive(tool,i){
+ if(tool==='search_files'){const a=i.query.match(/^'([^']+)' in ancestors/);
+  if(a){let induk=[a[1]],semua=[];while(induk.length){const bagian=induk.splice(0,20);const l=await cari_(`(${bagian.map(x=>`'${x}' in parents`).join(' or ')}) and trashed = false`);semua.push(...l);induk.push(...l.filter(f=>f.mimeType===MAP).map(f=>f.id))}return{payload:{files:semua}}}
+  return{payload:{files:await cari_(i.query.replace(/parentId = '([^']+)'/,"'$1' in parents").replace(/title contains/,'name contains'))}}}
+ if(tool==='create_file'){const meta={name:i.title,parents:i.parentId?[i.parentId]:undefined,mimeType:i.contentMimeType};let r;
+  if(i.contentMimeType===MAP)r=await api(`${API}?fields=${FIELDS}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(meta)});
+  else{const isi=i.base64Content?new Blob([Uint8Array.from(atob(i.base64Content),c=>c.charCodeAt(0))],{type:i.contentMimeType}):new Blob([i.textContent],{type:i.contentMimeType});const batas='dapur'+Date.now();
+   r=await api(`https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=${FIELDS}`,{method:'POST',headers:{'Content-Type':'multipart/related; boundary='+batas},body:new Blob([`--${batas}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${batas}\r\nContent-Type: ${i.contentMimeType}\r\n\r\n`,isi,`\r\n--${batas}--`])})}
+  return{payload:bentuk(await r.json())}}
+ if(tool==='download_file_content'){const b=await(await api(`${API}/${i.fileId}?alt=media`)).blob();const d=await new Promise(ok=>{const f=new FileReader();f.onload=()=>ok(f.result);f.readAsDataURL(b)});return{content:[{resource:{blob:d.split(',')[1]}}]}}
+ if(tool==='get_file_metadata')return{payload:bentuk(await(await api(`${API}/${i.fileId}?fields=${FIELDS}`)).json())}
+ if(tool==='trash_file'){await patch(i.fileId,{trashed:true});return{payload:{}}}
+ if(tool==='update_file'){const lama=bentuk(await(await api(`${API}/${i.fileId}?fields=${FIELDS}`)).json());const qs=i.parentId&&i.parentId!==lama.parentId?`&addParents=${i.parentId}&removeParents=${lama.parentId||''}`:'';await patch(i.fileId,i.title?{name:i.title}:{},qs);return{payload:{}}}
+}
+async function cariFolderUtama(){
+ if(folder.id)return;
+ const l=await cari_(`name = 'Dapur Pribadi' and mimeType = '${MAP}' and trashed = false`);
+ const id=l.length?l[0].id:(await drive('create_file',{title:'Dapur Pribadi',contentMimeType:MAP})).payload.id;
+ folder={id,nama:'Dapur Pribadi'};ls.set('folder',folder);
+}
+function json(r){let p=r&&r.payload;if(typeof p==='string'){try{p=JSON.parse(p)}catch(e){}}return p}
+function b64(r){for(const c of (r.result&&r.result.content)||r.content||[]){if(c.resource&&c.resource.blob)return c.resource.blob;if(c.blob)return c.blob;if(c.type==='image'&&c.data)return c.data}
+const p=json(r);if(p){if(typeof p==='string')return p;const v=p.content||p.blob||p.data||p.base64Content;if(typeof v==='string')return v;if(p.resource&&p.resource.blob)return p.resource.blob}
+throw new Error('Isi file tidak terbaca')}
+const dekode=s=>new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g,'')),c=>c.charCodeAt(0)));
+
+async function muatResep(){
+ muat='Memuat resep...';gagal='';folderCache.clear();render();
+ try{
+  await cariFolderUtama();const asal=folder.id;
+  let files=[],token;
+  do{const r=json(await drive('search_files',{query:`'${asal}' in ancestors and trashed = false`,pageSize:100,excludeContentSnippets:true,pageToken:token}));files.push(...((r&&r.files)||[]));token=r&&r.nextPageToken}while(token&&files.length<3000);
+  const rf=files.filter(f=>f.title.startsWith('rencana-')&&f.title.endsWith('.json')).sort((a,b)=>String(b.createdTime).localeCompare(String(a.createdTime)))[0];
+  if(!kotor&&!jalan){try{const d=rf?JSON.parse(dekode(b64(await drive('download_file_content',{fileId:rf.id})))):{};if(asal!==folder.id)return;rencana={...kosong(),...d};rencanaId=rf?rf.id:null;rencanaSiap=true}catch(e){rencanaSiap=false}}
+  files=files.filter(f=>f.title.startsWith('resep-')&&f.title.endsWith('.json'));
+  const cache=ls.get('cache',{}),baru={},hasil=[];let i=0,lewat=0;
+  async function kerja(){while(i<files.length){const f=files[i++];try{let d=cache[f.id];if(!d)d=JSON.parse(dekode(b64(await drive('download_file_content',{fileId:f.id}))));baru[f.id]=d;hasil.push({...d,fileId:f.id,waktu:f.createdTime,dir:d.folderId&&d.folderId===f.parentId?f.parentId:null})}catch(e){lewat++}}}
+  await Promise.all([kerja(),kerja(),kerja()]);
+  if(asal!==folder.id)return;
+  ls.set('cache',baru);
+  const unik=new Map();hasil.sort((a,b)=>String(a.waktu).localeCompare(String(b.waktu))).forEach(d=>unik.set(d.rid,d));
+  resep=[...unik.values()].reverse();
+  muat='';if(view==='form'||view==='masak')return;if(lewat)pesan(lewat+' resep gagal dibaca. Tekan Muat ulang.');
+ }catch(e){muat='';gagal=err(e);if(view==='form'||view==='masak')return}
+ render();
+}
+
+async function buat(title,extra){const r=json(await drive('create_file',{title,parentId:folder.id,disableConversionToGoogleType:true,...extra}));if(!r||!r.id)throw new Error('Drive tidak mengonfirmasi penyimpanan');return r}
+function anakFolder(induk,nama){
+ const k=induk+'/'+nama.toLowerCase();
+ if(!folderCache.has(k))folderCache.set(k,(async()=>{let token;do{const r=json(await drive('search_files',{query:`parentId = '${induk}' and mimeType = '${MAP}' and trashed = false`,pageSize:100,excludeContentSnippets:true,pageToken:token}));const x=((r&&r.files)||[]).find(f=>f.title.toLowerCase()===nama.toLowerCase());if(x)return x.id;token=r&&r.nextPageToken}while(token);
+  return (await buat(nama,{parentId:induk,contentMimeType:MAP,disableConversionToGoogleType:false})).id})().catch(e=>{folderCache.delete(k);throw e}));
+ return folderCache.get(k);
+}
+const pindah=(fileId,parentId,title)=>drive('update_file',{fileId,parentId,...(title?{title}:{})});
+async function simpan(d,baru={}){
+ const lama=d.fileId,rapi=d.dir,isi={...d,log:(d.log||[]).map(l=>({...l}))};delete isi.fileId;delete isi.waktu;delete isi.dir;isi.diubah=new Date().toISOString();
+ const nama=bersih(isi.nama,'Tanpa nama'),kat=await anakFolder(folder.id,bersih(isi.kategori,'Lainnya'));
+ const sebelum=resep.find(x=>x.rid===isi.rid);
+ let dir=rapi||draf.get(isi.rid);
+ if(!dir){dir=(await buat(nama,{parentId:kat,contentMimeType:MAP,disableConversionToGoogleType:false})).id;draf.set(isi.rid,dir)}
+ else if(!sebelum||sebelum.kategori!==isi.kategori||sebelum.nama!==isi.nama)await pindah(dir,kat,nama);
+ if(lama&&!rapi){const ids=[isi.fotoId,isi.ssId,...(isi.ssIds||[]),...isi.log.map(l=>l.fotoId)].filter(Boolean);for(const id of ids){try{await pindah(id,dir)}catch(e){}}}
+ isi.folderId=dir;
+ if(baru.contoh)isi.fotoId=await unggahFoto(baru.contoh,dir,'foto contoh');
+ if(baru.shots&&baru.shots.length){const ids=isi.ssIds||(isi.ssId?[isi.ssId]:[]);const tambah=[];for(const p of baru.shots)tambah.push(await unggahFoto(p,dir,'screenshot '+(ids.length+tambah.length+1)));isi.ssIds=[...ids,...tambah];delete isi.ssId}
+ if(baru.hasil)isi.log[0].fotoId=await unggahFoto(baru.hasil,dir,'foto masakan '+isi.log[0].iso.slice(0,10));
+ const f=await buat(`resep-${nama}.json`,{parentId:dir,textContent:JSON.stringify(isi),contentMimeType:'application/json'});
+ const c=ls.get('cache',{});c[f.id]=isi;ls.set('cache',c);
+ const rec={...isi,fileId:f.id,waktu:f.createdTime,dir};
+ resep=[rec,...resep.filter(x=>x.rid!==isi.rid)];
+ if(lama){try{await drive('trash_file',{fileId:lama})}catch(e){pesan('Tersimpan, tapi versi lama belum masuk Sampah.')}}
+ return rec;
+}
+let merapikan=false;
+async function rapikan(){
+ if(merapikan)return;merapikan=true;let gagalN=0;const daftar=resep.filter(r=>!r.dir);
+ for(const [n,r] of daftar.entries()){pesan(`Merapikan ${n+1} dari ${daftar.length}...`,true);try{await simpan(r)}catch(e){gagalN++}}
+ if(rencanaSiap&&rencanaId){kotor=true;await simpanRencana()}
+ merapikan=false;pesan(gagalN?gagalN+' resep belum bisa dirapikan. Coba lagi.':'Folder sudah rapi.');if(view!=='form'&&view!=='masak')render();
+}
+const ajakRapi=()=>!muat&&resep.some(r=>!r.dir)?h('div',{class:'card'},h('p',{style:'margin-top:0'},'Ada resep lama yang belum masuk folder kategori.'),h('button',{class:'utama',onclick:rapikan},'Rapikan folder Drive')):null;
+async function kecilkan(file,maks){const url=URL.createObjectURL(file);try{const img=new Image();img.src=url;await img.decode();const s=Math.min(1,maks/Math.max(img.width,img.height));const c=document.createElement('canvas');c.width=Math.round(img.width*s);c.height=Math.round(img.height*s);const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(img,0,0,c.width,c.height);const data=c.toDataURL('image/jpeg',.72);const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',.85));return{data,blob}}finally{URL.revokeObjectURL(url)}}
+async function unggahFoto(p,dir,judul){const f=await buat(judul+'.jpg',{parentId:dir,base64Content:p.data.split(',')[1],contentMimeType:'image/jpeg'});fotoCache.set(f.id,Promise.resolve(p.data));return f.id}
+function gambar(id,cls,alt){const img=h('img',{class:cls,alt:alt||''});if(id){if(!fotoCache.has(id))fotoCache.set(id,drive('download_file_content',{fileId:id}).then(r=>'data:image/jpeg;base64,'+b64(r)));fotoCache.get(id).then(s=>img.src=s).catch(()=>{fotoCache.delete(id);img.alt='Foto gagal dimuat'})}return img}
+
+function ke(v,a){view=v;arg=a??null;render();scrollTo(0,0)}
+function kartu(r){const last=(r.log||[]).find(l=>l.fotoId);const id=(last&&last.fotoId)||r.fotoId;
+ return h('button',{class:'resep',onclick:()=>ke('detail',r.rid)},id?gambar(id,'foto',r.nama):h('span',{class:'foto'}),h('div',{},h('div',{class:'nama',style:'padding:0'},r.nama),h('div',{class:'kecil',style:'padding:0'},r.kategori),h('div',{class:'kecil',style:'padding:0;font-weight:700;color:var(--green)'},r.status)))}
+function baris(r){const last=(r.log||[]).find(l=>l.fotoId);const id=(last&&last.fotoId)||r.fotoId;
+ return h('button',{class:'baris',onclick:()=>ke('detail',r.rid)},id?gambar(id,'mini',r.nama):h('span',{class:'mini'}),h('span',{style:'min-width:0'},h('span',{class:'nama',style:'display:block'},r.nama),h('span',{class:'kecil',style:'display:block'},r.kategori+' · '+r.status)))}
+function statusMuat(){if(muat)return h('p',{},muat);if(gagal)return h('div',{class:'card'},h('p',{},gagal),h('button',{onclick:muatResep},'Coba lagi'));return null}
+
+function tautan(v){if(!v)return null;const u=/^https?:\/\//i.test(v)?v:'https://'+v;return h('a',{href:u,target:'_blank',rel:'noopener',style:'color:var(--green);font-weight:700;padding:10px 0'},'Buka resep asli ↗')}
+function asli(ids){if(!ids.length)return null;const kotak=h('div',{});return h('details',{ontoggle:e=>{if(e.target.open&&!kotak.children.length)ids.forEach((id,n)=>{const g=gambar(id,'','Screenshot '+(n+1));g.style.width='100%';kotak.append(g)})}},h('summary',{},'Lihat screenshot asli ('+ids.length+')'),kotak)}
+
+function ubahRencana(){kotor=true;render();clearTimeout(tunda);tunda=setTimeout(simpanRencana,900)}
+async function simpanRencana(){
+ if(jalan||!kotor)return;gagalSimpan=false;jalan=true;kotor=false;const lama=rencanaId;pesan('Menyimpan rencana...',true);
+ try{const dir=await anakFolder(folder.id,DIR_RENCANA);const f=await buat(`rencana-${Date.now()}.json`,{parentId:dir,textContent:JSON.stringify(rencana),contentMimeType:'application/json'});rencanaId=f.id;if(lama){try{await drive('trash_file',{fileId:lama})}catch(e){}}pesan('Rencana tersimpan.')}
+ catch(e){kotor=true;jalan=false;gagalSimpan=true;pesan('Rencana belum tersimpan. '+err(e)+' Tekan "Simpan ulang".',true);render();return}
+ jalan=false;if(kotor)simpanRencana()
+}
+const SLOT=['Sarapan','Makan siang','Makan malam','Sahur','Buka puasa','Camilan / Kue'];
+const kunci=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+const hariKe=n=>{const d=new Date();d.setHours(12,0,0,0);d.setDate(d.getDate()+n);return d};
+const labelHari=d=>d.toLocaleDateString('id-ID',{weekday:'long',day:'numeric',month:'short'});
+const menuTgl=k=>(rencana.jadwal[k]||[]).map((m,i)=>({...m,i,r:resep.find(r=>r.rid===m.rid)})).filter(m=>m.r);
+function jadwalkan(k,slot,rid){(rencana.jadwal[k]=rencana.jadwal[k]||[]).push({slot,rid});ubahRencana()}
+function belanja(){
+ const g=new Map();
+ for(let n=0;n<7;n++){const k=kunci(hariKe(minggu*7+n));for(const m of menuTgl(k)){const x=g.get(m.rid)||{r:m.r,kali:0,awal:k};x.kali++;g.set(m.rid,x)}}
+ const centang=(key,teks)=>h('label',{style:'flex-direction:row;align-items:center;gap:12px;font-weight:400;font-size:15px;min-height:44px'},h('input',{type:'checkbox',style:'width:22px;height:22px;flex:none',checked:!!rencana.centang[key],onchange:e=>{if(e.target.checked)rencana.centang[key]=true;else delete rencana.centang[key];ubahRencana()}}),h('span',{style:rencana.centang[key]?'text-decoration:line-through;opacity:.6':''},teks));
+ const baru=h('input',{placeholder:'Tambah belanjaan, contoh: minyak 1 liter','aria-label':'Belanjaan tambahan'});
+ return [h('p',{class:'kecil',style:'margin:0'},'Centang yang sudah dibeli atau sudah ada di rumah. Takaran mengikuti resep asli.'),
+  ...[...g.values()].map(x=>{const baris=(x.r.bahan||'').split('\n').map(t=>t.trim()).filter(Boolean);return h('div',{class:'card'},h('h2',{},x.r.nama+(x.kali>1?' ('+x.kali+'× masak)':'')),baris.length?baris.map(t=>centang(x.awal+'|'+x.r.rid+'|'+t,t)):h('p',{},'Resep ini belum ada daftar bahannya.'))}),
+  !g.size?h('p',{},'Belum ada masakan dijadwalkan di minggu ini.'):null,
+  h('div',{class:'card'},h('h2',{},'Lain-lain'),rencana.tambahan.map(t=>h('div',{style:'display:flex;justify-content:space-between;gap:8px'},centang('x|'+t.id,t.teks),h('button',{'aria-label':'Hapus '+t.teks,onclick:()=>{rencana.tambahan=rencana.tambahan.filter(y=>y.id!==t.id);delete rencana.centang['x|'+t.id];ubahRencana()}},'×'))),baru,h('button',{style:'margin-top:8px',onclick:()=>{const v=baru.value.trim();if(!v)return pesan('Isi nama belanjaan dulu.');rencana.tambahan.push({id:Date.now(),teks:v});ubahRencana()}},'Tambahkan'))];
+}
+
+const layar={
+awal(){
+ const id=h('input',{value:clientId(),placeholder:'xxxx.apps.googleusercontent.com','aria-label':'Client ID Google'});
+ return [h('h1',{},'Dapur Pribadi'),h('img',{class:'besar',src:'hero.jpg',alt:'Hidangan di meja makan'}),h('label',{},'Client ID Google (cukup sekali)',id),
+  h('button',{class:'utama',onclick:async()=>{if(!id.value.trim().endsWith('.apps.googleusercontent.com'))return pesan('Tempel Client ID yang lengkap.');ls.set('clientId',id.value.trim());try{await masuk();ke('beranda');await muatResep()}catch(e){pesan(e.message)}}},'Masuk dengan Google')];
+},
+rencana(){
+ const judul=h('h1',{},'Rencana Masak');
+ if(muat||gagal)return [judul,statusMuat()];
+ if(!rencanaSiap)return [judul,h('div',{class:'card'},h('p',{},'Rencana belum bisa dibaca dari Drive.'),h('button',{onclick:muatResep},'Coba lagi'))];
+ const awal=hariKe(minggu*7),akhir=hariKe(minggu*7+6),f=d=>d.toLocaleDateString('id-ID',{day:'numeric',month:'short'});
+ const tab=(v,l)=>h('button',{class:tabR===v?'aktif':'',style:'flex:1',onclick:()=>{tabR=v;render()}},l);
+ const atas=[judul,h('div',{class:'row'},tab('jadwal','Jadwal'),tab('belanja','Daftar belanja')),h('div',{style:'display:flex;align-items:center;justify-content:space-between'},h('button',{'aria-label':'Minggu sebelumnya',onclick:()=>{minggu--;render()}},'‹'),h('strong',{},f(awal)+' – '+f(akhir)),h('button',{'aria-label':'Minggu berikutnya',onclick:()=>{minggu++;render()}},'›')),gagalSimpan?h('button',{onclick:simpanRencana},'Simpan ulang'):null];
+ if(tabR==='belanja')return [...atas,...belanja()];
+ return [...atas,...Array.from({length:7},(_,n)=>{const d=hariKe(minggu*7+n),k=kunci(d);
+  return h('div',{class:'card'},h('h2',{},labelHari(d)),menuTgl(k).map(m=>h('div',{style:'display:flex;align-items:center;gap:8px;margin-top:6px'},h('button',{style:'flex:1;text-align:left',onclick:()=>ke('detail',m.rid)},m.slot+': '+m.r.nama),h('button',{'aria-label':'Keluarkan '+m.r.nama,onclick:()=>{rencana.jadwal[k].splice(m.i,1);ubahRencana()}},'×'))),
+   h('button',{style:'margin-top:8px',onclick:()=>ke('pilih',{tgl:k})},'+ Tambah menu'))})];
+},
+pilih(){
+ const a=arg||{};
+ if(!resep.length)return [h('p',{},'Belum ada resep untuk dijadwalkan.'),h('button',{class:'utama',onclick:()=>ke('form')},'Tambah resep')];
+ const tgl=h('input',{type:'date',value:a.tgl||kunci(hariKe(0))});
+ const slot=h('select',{value:'Makan siang'},SLOT.map(x=>h('option',{},x)));
+ const menu=h('select',{value:a.rid||resep[0].rid},[...resep].sort((x,y)=>x.nama.localeCompare(y.nama)).map(r=>h('option',{value:r.rid},r.nama)));
+ return [h('h1',{},'Jadwalkan Masak'),h('label',{},'Tanggal',tgl),h('label',{},'Waktu makan',slot),h('label',{},'Resep',menu),
+  h('button',{class:'utama',onclick:()=>{if(!rencanaSiap)return pesan('Rencana belum terbaca. Muat ulang dulu.');if(!tgl.value)return pesan('Pilih tanggal dulu.');minggu=Math.floor(Math.round((new Date(tgl.value+'T12:00')-hariKe(0))/864e5)/7);tabR='jadwal';view='rencana';jadwalkan(tgl.value,slot.value,menu.value);scrollTo(0,0)}},'Masukkan ke rencana'),h('button',{onclick:()=>ke('rencana')},'Batal')];
+},
+beranda(){
+ const warna=['#D5E0CF','#F2E2C9','#F4DDD9','#E9C4C0'];
+ const kel=[['Harian','Harian'],['Sahur','Sahur'],['Buka puasa','Buka Puasa'],['Kue Lebaran','Kue Lebaran']];
+ return [h('div',{},h('div',{class:'kecil'},'Halo, selamat memasak'),h('h1',{},'Dapur Pribadi')),
+  h('img',{class:'besar',src:'hero.jpg',alt:'Meja makan dengan ayam kecap, sup, dan nastar'}),
+  menuTgl(kunci(hariKe(0))).length?h('div',{class:'card'},h('h2',{},'Masak hari ini'),menuTgl(kunci(hariKe(0))).map(m=>h('button',{style:'width:100%;text-align:left;margin-top:6px',onclick:()=>ke('detail',m.rid)},m.slot+': '+m.r.nama))):null,
+  statusMuat(),ajakRapi(),
+  h('div',{class:'grid'},katBeranda().map(k=>[k,(kel.find(x=>x[0]===k)||[k,k])[1]]).map(([k,l],i)=>h('button',{class:'tile',style:'background:'+warna[i%4],onclick:()=>{filter=k;cari='';ke('koleksi')}},h('span',{class:'nama',style:'font-size:18px'},l),h('span',{class:'kecil'},resep.filter(r=>r.kategori===k).length+' resep')))),
+  !muat&&!gagal&&!resep.length?h('div',{class:'card'},h('p',{style:'margin-top:0'},'Belum ada resep. Mulai dari satu screenshot atau teks resep.'),h('button',{class:'utama',onclick:()=>ke('form')},'Tambah resep pertama')):null,
+  h('button',{onclick:()=>ke('atur')},'Atur urutan, kategori & folder')];
+},
+koleksi(){
+ const grid=h('div',{class:tampilan==='baris'?'daftar':'grid'});
+ const pilihan=(v,l)=>h('button',{class:tampilan===v?'aktif':'',style:'flex:1','aria-pressed':String(tampilan===v),onclick:()=>{tampilan=v;ls.set('tampilan',v);render()}},l);
+ const isi=()=>{const q=cari.toLowerCase();const list=resep.filter(r=>(filter==='Semua'||r.status===filter||r.kategori===filter)&&(r.nama+' '+r.bahan).toLowerCase().includes(q));grid.replaceChildren(...list.map(tampilan==='baris'?baris:kartu));if(!list.length&&!muat)grid.append(h('p',{},'Tidak ada resep yang cocok.'))};
+ isi();
+ return [h('h1',{},'Koleksi Resep'),h('input',{'aria-label':'Cari resep',placeholder:'Cari nama atau bahan...',value:cari,oninput:e=>{cari=e.target.value;isi()}}),
+  h('select',{'aria-label':'Saring',value:filter,onchange:e=>{filter=e.target.value;isi()}},['Semua',...STATUS,...semuaKat()].map(s=>h('option',{},s))),h('div',{class:'row'},pilihan('kotak','Kotak'),pilihan('baris','Baris')),statusMuat(),grid];
+},
+form(){
+ const lama=resep.find(r=>r.rid===arg)||{};
+ const f={nama:h('input',{value:lama.nama||''}),kategori:h('select',{value:lama.kategori||'Harian'},semuaKat().map(k=>h('option',{},k))),porsi:h('input',{value:lama.porsi||'',placeholder:'Contoh: 4 orang atau 1 loyang'}),bahan:h('textarea',{rows:6,value:lama.bahan||''}),langkah:h('textarea',{rows:7,value:lama.langkah||''}),catatan:h('textarea',{rows:2,value:lama.catatan||''}),sumber:h('input',{type:'url',value:lama.sumber||'',placeholder:'https://...'})};
+ let shots=[],contoh=null;const ridBaru='r'+Date.now();
+ const katBaru=h('input',{maxlength:'30',placeholder:'Contoh: Ikan, Frozen food'});
+ const daftar=h('div',{class:'row'});
+ const tampil=()=>daftar.replaceChildren(...shots.map((p,n)=>h('img',{src:p.data,alt:'Screenshot '+(n+1),style:'width:64px;height:90px;object-fit:cover;border-radius:10px'})),...(shots.length?[h('button',{onclick:()=>{shots=[];tampil()}},'Kosongkan ('+shots.length+')')]:[]));
+ const inShot=h('input',{type:'file',accept:'image/*',multiple:true,onchange:async e=>{const files=[...e.target.files];e.target.value='';for(const x of files){try{shots.push(await kecilkan(x,1600))}catch(z){pesan('Ada gambar yang tidak bisa dibuka.')}tampil()}}});
+ const inFoto=h('input',{type:'file',accept:'image/*',onchange:async e=>{try{contoh=e.target.files[0]?await kecilkan(e.target.files[0],900):null}catch(x){contoh=null;pesan('Gambar tidak bisa dibuka.')}}});
+ const tombol=h('button',{class:'utama',onclick:async()=>{
+  if(!f.nama.value.trim()){f.nama.focus();return pesan('Isi nama resep dulu.')}
+  tombol.disabled=true;pesan('Menyimpan ke Google Drive...',true);
+  try{const d={status:'Belum dicoba',log:[],dibuat:new Date().toISOString(),rid:ridBaru,...lama};for(const k in f)d[k]=f[k].value.trim();
+   const kb=katBaru.value.trim();if(kb)d.kategori=samaKat(kb)||kb;
+   if(d.kategori.toLowerCase()===DIR_RENCANA.toLowerCase())d.kategori='Lainnya';
+   const r=await simpan(d,{contoh,shots});pesan('Resep tersimpan.');ke('detail',r.rid);if(kb&&rencanaSiap)tambahKat(d.kategori)
+  }catch(e){pesan(err(e));tombol.disabled=false}}},'Simpan resep');
+ return [h('h1',{},lama.rid?'Ubah Resep':'Tambah Resep'),
+  h('div',{class:'card',style:'display:flex;flex-direction:column;gap:10px'},h('label',{},'Screenshot resep (boleh lebih dari satu, pilih berurutan)',inShot),daftar),
+  h('label',{},'Nama resep',f.nama),h('label',{},'Kategori',f.kategori),h('label',{},'Atau buat kategori baru (opsional)',katBaru),h('label',{},'Porsi (opsional)',f.porsi),h('label',{},'Bahan',f.bahan),h('label',{},'Langkah',f.langkah),h('label',{},'Catatan (opsional)',f.catatan),h('label',{},'Link sumber (opsional)',f.sumber),h('label',{},'Foto contoh makanan (opsional)',inFoto),tombol];
+},
+detail(){
+ const r=resep.find(x=>x.rid===arg);if(!r)return [h('p',{},'Resep tidak ditemukan.')];
+ let hapusYakin=false;
+ const hapus=h('button',{onclick:async()=>{if(!hapusYakin){hapusYakin=true;hapus.textContent='Tekan lagi untuk menghapus';return}hapus.disabled=true;try{await drive('trash_file',{fileId:r.dir||r.fileId});folderCache.clear();resep=resep.filter(x=>x.rid!==r.rid);pesan('Resep dan fotonya masuk Sampah Drive.');ke('koleksi')}catch(e){pesan(err(e));hapus.disabled=false}}},'Hapus resep');
+ const blok=(j,t)=>t?h('div',{class:'card'},h('h2',{},j),h('div',{class:'pre'},t)):null;
+ return [h('button',{style:'align-self:flex-start',onclick:()=>ke('koleksi')},'‹ Koleksi'),r.fotoId?gambar(r.fotoId,'besar',r.nama):null,h('h1',{},r.nama),
+  h('div',{class:'kecil'},[r.kategori,r.porsi&&'Porsi: '+r.porsi,r.status].filter(Boolean).join(' · ')),
+  blok('Bahan',r.bahan),blok('Langkah',r.langkah),blok('Catatan',r.catatan),
+  tautan(r.sumber),
+  asli(r.ssIds||(r.ssId?[r.ssId]:[])),
+  h('button',{class:'utama',onclick:()=>ke('masak',r.rid)},'Sudah dimasak, catat hasilnya'),h('button',{onclick:()=>ke('pilih',{rid:r.rid})},'Jadwalkan masak'),h('div',{class:'row'},h('button',{onclick:()=>ke('form',r.rid)},'Ubah / perbaiki resep'),hapus)];
+},
+masak(){
+ const r=resep.find(x=>x.rid===arg);if(!r)return [h('p',{},'Resep tidak ditemukan.')];
+ let foto=null;
+ const bintang=h('select',{value:'4'},[5,4,3,2,1].map(n=>h('option',{value:String(n)},'★'.repeat(n))));
+ const st=h('select',{value:'Masak lagi'},STATUS.slice(1).map(s=>h('option',{},s)));
+ const cat=h('textarea',{rows:3,placeholder:'Contoh: terlalu manis, gula dikurangi 20 g'});
+ const inF=h('input',{type:'file',accept:'image/*',onchange:async e=>{try{foto=e.target.files[0]?await kecilkan(e.target.files[0],900):null}catch(x){foto=null;pesan('Gambar tidak bisa dibuka.')}}});
+ const tombol=h('button',{class:'utama',onclick:async()=>{tombol.disabled=true;pesan('Menyimpan...',true);try{const d=new Date();const l={tgl:d.toLocaleDateString('id-ID',{day:'numeric',month:'short',year:'numeric'}),iso:d.toISOString(),rating:Number(bintang.value),status:st.value,catatan:cat.value.trim()};await simpan({...r,status:st.value,log:[l,...(r.log||[])]},{hasil:foto});pesan('Masuk jurnal.');ke('jurnal')}catch(e){pesan(err(e));tombol.disabled=false}}},'Simpan ke jurnal');
+ return [h('h1',{},'Hasil Masakan'),h('div',{class:'nama'},r.nama),h('label',{},'Foto hasil (opsional)',inF),h('label',{},'Rating',bintang),h('label',{},'Untuk berikutnya',st),h('label',{},'Catatan',cat),tombol,h('button',{onclick:()=>ke('detail',r.rid)},'Batal')];
+},
+jurnal(){
+ const logs=resep.flatMap(r=>(r.log||[]).map(l=>({...l,r}))).sort((a,b)=>String(b.iso).localeCompare(String(a.iso)));
+ return [h('h1',{},'Jurnal Masak'),statusMuat(),!logs.length&&!muat?h('p',{},'Belum ada catatan. Buka resep, lalu tekan "Sudah dimasak".'):null,
+  ...logs.map(l=>h('div',{class:'card'},l.fotoId?gambar(l.fotoId,'besar','Hasil '+l.r.nama):null,h('div',{class:'kecil'},l.tgl),h('div',{class:'nama',style:'font-size:18px'},l.r.nama),h('div',{style:'color:#A8555B'},'★'.repeat(Math.max(0,Math.min(5,l.rating|0)))),h('div',{class:'pre'},l.catatan||''),h('div',{class:'kecil',style:'font-weight:700'},l.status),h('button',{onclick:()=>ke('detail',l.r.rid)},'Buka resep')))];
+},
+atur(){
+ const q=h('input',{placeholder:'Nama folder atau tautan folder Drive'});
+ const hasil=h('div',{class:'row'});
+ const pakai=(id,nama)=>{folder={id,nama};ls.set('folder',folder);ls.set('cache',{});resep=[];folderCache.clear();draf.clear();rencana=kosong();rencanaId=null;rencanaSiap=false;kotor=false;gagalSimpan=false;clearTimeout(tunda);fotoCache.clear();ke('beranda');muatResep()};
+ const tombol=h('button',{class:'utama',onclick:async()=>{const v=q.value.trim();if(!v)return pesan('Isi nama atau tautan folder.');tombol.disabled=true;hasil.replaceChildren('Mencari...');
+  try{const m=v.match(/folders\/([\w-]+)/);let list;
+   if(m){const r=json(await drive('get_file_metadata',{fileId:m[1],excludeContentSnippets:true}));const x=(r&&r.file)||r;list=x&&x.mimeType==='application/vnd.google-apps.folder'?[x]:[]}
+   else{const r=json(await drive('search_files',{query:`title contains '${v.replace(/\\/g,'\\\\').replace(/'/g,"\\'")}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,excludeContentSnippets:true,pageSize:20}));list=(r&&r.files)||[]}
+   hasil.replaceChildren(...list.map(x=>h('button',{onclick:()=>pakai(x.id,x.title)},'Pakai "'+x.title+'"')));if(!list.length)hasil.append('Folder tidak ditemukan.')
+  }catch(e){hasil.replaceChildren(err(e))}finally{tombol.disabled=false}}},'Cari folder');
+ const kat=h('input',{maxlength:'30',placeholder:'Nama kategori baru','aria-label':'Nama kategori baru'});
+ const bagianKat=rencanaSiap?h('div',{class:'card'},h('h2',{},'Kategori saya'),(rencana.kategori||[]).map(k=>h('div',{style:'display:flex;justify-content:space-between;align-items:center;margin:6px 0'},h('span',{},k),h('button',{'aria-label':'Hapus kategori '+k,onclick:()=>{if(resep.some(r=>r.kategori===k))return pesan('Masih dipakai resep. Ubah dulu kategori resepnya.');rencana.kategori=rencana.kategori.filter(x=>x!==k);ubahRencana()}},'Hapus'))),kat,h('button',{style:'margin-top:8px',onclick:()=>{const n=kat.value.trim();if(!n)return pesan('Isi nama kategori dulu.');if(samaKat(n)||n.toLowerCase()===DIR_RENCANA.toLowerCase())return pesan('Nama itu sudah dipakai.');tambahKat(n)}},'Tambah kategori')):h('p',{},'Kategori belum bisa dibaca dari Drive.');
+ const bagianUrut=rencanaSiap?h('div',{class:'card'},h('h2',{},'Urutan di Beranda'),katBeranda().map((k,i,a)=>h('div',{style:'display:flex;align-items:center;gap:8px;margin-top:8px'},h('span',{style:'flex:1;min-width:0;overflow-wrap:anywhere'},(i+1)+'. '+k),h('button',{style:'width:48px','aria-label':'Naikkan '+k,disabled:i===0,onclick:()=>geserKat(i,-1)},'↑'),h('button',{style:'width:48px','aria-label':'Turunkan '+k,disabled:i===a.length-1,onclick:()=>geserKat(i,1)},'↓')))):null;
+ return [h('h1',{},'Pengaturan'),ajakRapi(),bagianUrut,bagianKat,h('h2',{},'Folder Drive'),h('p',{},'Sekarang: '+folder.nama),h('p',{class:'kecil'},'Folder yang sama boleh dipindahkan di Drive tanpa mengubah apa pun di sini. Ganti folder hanya jika ingin memakai folder lain. Resep lama tetap di folder lama.'),q,tombol,hasil,h('button',{onclick:muatResep},'Muat ulang resep')];
+}};
+
+function render(){
+ $('app').replaceChildren(...layar[view]().filter(Boolean));
+ $('nav').hidden=view==='awal';$('nav').replaceChildren(...[['beranda','Beranda'],['koleksi','Resep'],['form','+ Tambah'],['rencana','Rencana'],['jurnal','Jurnal']].map(([v,l])=>h('button',{class:view===v?'aktif':'',onclick:()=>{if(v==='koleksi')filter='Semua';ke(v)}},l)));
+}
+$('masuk').addEventListener('click',()=>masuk().then(()=>{pesan('Sudah masuk. Silakan ulangi.');if(view!=='form'&&view!=='masak')muatResep()}).catch(e=>pesan(e.message)));
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+if(clientId()&&masihMasuk()){render();muatResep()}else{view='awal';muat='';render()}
+</script>
+</body>
+</html>
